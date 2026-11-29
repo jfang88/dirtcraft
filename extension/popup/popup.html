@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>DirtCraft Moonstone Miner</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="popup-card">
+    <div class="header">
+      <div class="crystal"></div>
+      <div>
+        <h1>DirtCraft Moonstone Miner</h1>
+        <p class="sub">Y = -86 Grid Strip-Miner &amp; Vision Finder</p>
+      </div>
+    </div>
+
+    <div class="status-pill" id="tab-status">Checking active tab...</div>
+
+    <div class="actions">
+      <button class="btn btn-primary" id="btn-toggle-hud">Launch / Toggle In-Game HUD (Alt+M)</button>
+      <div class="row-2">
+        <button class="btn" id="btn-start-stop">▶ Start / Stop</button>
+        <button class="btn" id="btn-scan">🔍 Scan Frame</button>
+      </div>
+    </div>
+
+    <div class="guide">
+      <div class="guide-title">Quick Workflow at Y = -86</div>
+      <ol>
+        <li>Dig down to <strong>Y = -86</strong> with your pickaxe equipped.</li>
+        <li>Click <strong>Launch In-Game HUD</strong> (or press <kbd>Alt+M</kbd>).</li>
+        <li>Optional: Use <strong>Calibrate</strong> tab to tune 90° turn &amp; pick ore color.</li>
+        <li>Lock cursor in game and press <kbd>Alt+G</kbd> to start strip-mining (<kbd>Alt+S</kbd> stops instantly).</li>
+      </ol>
+    </div>
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>

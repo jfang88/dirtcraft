@@ -1,0 +1,45 @@
+{
+  "manifest_version": 3,
+  "name": "DirtCraft Moonstone Strip-Miner & Vision Finder",
+  "version": "1.0.0",
+  "description": "Automated grid strip-mining & visual Moonstone Ore detector (HSV pixel clustering + Vision LLM) for 3D WebGL voxel games at Y = -86.",
+  "permissions": [
+    "activeTab",
+    "tabs",
+    "storage",
+    "scripting",
+    "debugger"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup/popup.html",
+    "default_title": "DirtCraft Moonstone Miner",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "css": ["content/overlay.css"],
+      "js": [
+        "content/detector.js",
+        "content/miner-engine.js",
+        "content/overlay.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}

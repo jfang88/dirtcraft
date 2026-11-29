@@ -1,0 +1,541 @@
+<!DOCTYPE html>
+<html lang="en" data-dirtcraft-sim="true">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DirtCraft Y=-86 Moonstone Underground Test Sandbox</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #070a12;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      user-select: none;
+    }
+    #game-canvas {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+      image-rendering: pixelated;
+      cursor: crosshair;
+    }
+    #lock-banner {
+      position: fixed;
+      bottom: 84px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: rgba(10, 15, 28, 0.88);
+      border: 1px solid rgba(56, 189, 248, 0.45);
+      color: #e0f2fe;
+      padding: 8px 18px;
+      border-radius: 999px;
+      font-size: 13px;
+      pointer-events: none;
+      transition: opacity 0.2s;
+    }
+    #lock-banner.hidden {
+      opacity: 0;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="game-canvas"></canvas>
+  <div id="lock-banner">Click canvas to lock cursor • WASD move • Hold Click to dig stone • Moonstone spawns at Y = -86</div>
+
+  <script>
+    // Self-contained 3D Voxel Underground Sandbox at Y = -86
+    // Matches extension defaults: 450px movementX = 90° turn, 320ms = 1 block walk+dig.
+    (() => {
+      const canvas = document.getElementById('game-canvas');
+      const banner = document.getElementById('lock-banner');
+      const ctx = canvas.getContext('2d', { alpha: false });
+
+      // Render buffer for crisp, fast 60fps 3D DDA voxel raycasting + in-canvas HUD
+      const INTERNAL_W = 480;
+      const INTERNAL_H = 270;
+      const bufCanvas = document.createElement('canvas');
+      bufCanvas.width = INTERNAL_W;
+      bufCanvas.height = INTERNAL_H;
+      const bctx = bufCanvas.getContext('2d');
+      const imgData = bctx.createImageData(INTERNAL_W, INTERNAL_H);
+      const pixels = imgData.data;
+
+      // Voxel world around Y = -86 (world Y indices: 0 => -88, 1 => -87 (floor), 2 => -86 (feet), 3 => -85 (head), 4 => -84 (ceiling))
+      const SIZE_X = 128;
+      const SIZE_Y = 7;
+      const SIZE_Z = 128;
+      const BLOCK_AIR = 0;
+      const BLOCK_STONE = 1;
+      const BLOCK_BEDROCK = 2;
+      const BLOCK_MOONSTONE = 3;
+
+      const world = new Uint8Array(SIZE_X * SIZE_Y * SIZE_Z);
+      const idx = (x, y, z) => (y * SIZE_Z + z) * SIZE_X + x;
+
+      // Deterministic PRNG so test runs are reproducible
+      let seed = 86086;
+      const rand = () => {
+        seed = (seed * 1664525 + 1013904223) >>> 0;
+        return seed / 4294967296;
+      };
+
+      // Populate stone; Moonstone Ore spawns at Y = -85 (wy = 3, upper/head level) while feet register at Y = -86 (wy = 2)
+      for (let y = 0; y < SIZE_Y; y++) {
+        for (let z = 0; z < SIZE_Z; z++) {
+          for (let x = 0; x < SIZE_X; x++) {
+            if (y === 0 || y === SIZE_Y - 1) {
+              world[idx(x, y, z)] = BLOCK_BEDROCK;
+            } else if (y === 3) {
+              // Moonstone Ore veins at Y = -85!
+              world[idx(x, y, z)] = rand() < 0.038 ? BLOCK_MOONSTONE : BLOCK_STONE;
+            } else {
+              world[idx(x, y, z)] = BLOCK_STONE;
+            }
+          }
+        }
+      }
+
+      // Carve starting chamber at (64, -86, 64) and place guaranteed Moonstone veins at Y = -85 (wy = 3)
+      for (let dz = -2; dz <= 2; dz++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          world[idx(64 + dx, 2, 64 + dz)] = BLOCK_AIR;
+          world[idx(64 + dx, 3, 64 + dz)] = BLOCK_AIR;
+        }
+      }
+      world[idx(63, 3, 52)] = BLOCK_MOONSTONE;
+      world[idx(68, 3, 55)] = BLOCK_MOONSTONE;
+      world[idx(60, 3, 58)] = BLOCK_MOONSTONE;
+
+      function getBlock(x, y, z) {
+        if (x < 0 || x >= SIZE_X || y < 0 || y >= SIZE_Y || z < 0 || z >= SIZE_Z) return BLOCK_BEDROCK;
+        return world[idx(x, y, z)];
+      }
+
+      function setBlock(x, y, z, val) {
+        if (x <= 1 || x >= SIZE_X - 2 || y <= 1 || y >= SIZE_Y - 2 || z <= 1 || z >= SIZE_Z - 2) return;
+        world[idx(x, y, z)] = val;
+      }
+
+      // Player state: 2 blocks high (feet at wy=2 -> Y=-86, head/eye at wy=3.55 -> Y=-85)
+      const player = {
+        x: 64.5,
+        y: 3.55,
+        vy: 0,
+        grounded: true,
+        z: 64.5,
+        yaw: -Math.PI / 2, // Facing -Z (North)
+        pitch: 0,
+        minedMoonstone: 0,
+        minedStone: 0,
+        monsterTimer: 0
+      };
+
+      const keys = new Set();
+      let diggingHeld = false;
+      let digCooldown = 0;
+
+      function resize() {
+        canvas.width = window.innerWidth;
+        canvas.height = window.innerHeight;
+      }
+      window.addEventListener('resize', resize);
+      resize();
+
+      canvas.addEventListener('click', () => {
+        if (document.pointerLockElement !== canvas) {
+          canvas.requestPointerLock?.();
+        }
+      });
+
+      document.addEventListener('pointerlockchange', () => {
+        banner.classList.toggle('hidden', document.pointerLockElement === canvas);
+      });
+
+      window.addEventListener('keydown', (e) => {
+        keys.add(e.code);
+      });
+      window.addEventListener('keyup', (e) => {
+        keys.delete(e.code);
+      });
+
+      // Exact calibration: 450 pixels movementX = 90 degrees (PI/2 radians)
+      const RAD_PER_PX = (Math.PI / 2) / 450;
+      let lastMoveTimeStamp = -1;
+      function onLookMove(e) {
+        // De-duplicate simultaneous pointermove + mousemove from same tick
+        if (e.timeStamp === lastMoveTimeStamp && e.type === 'mousemove') return;
+        if (typeof e.movementX === 'number' && (document.pointerLockElement === canvas || diggingHeld || keys.size > 0 || Math.abs(e.movementX) > 0)) {
+          lastMoveTimeStamp = e.timeStamp;
+          player.yaw += e.movementX * RAD_PER_PX;
+          player.pitch = Math.max(-1.1, Math.min(1.1, player.pitch - (e.movementY || 0) * RAD_PER_PX));
+        }
+      }
+      window.addEventListener('pointermove', onLookMove);
+      window.addEventListener('mousemove', onLookMove);
+
+      window.addEventListener('mousedown', (e) => {
+        if (e.target === canvas) diggingHeld = true;
+      });
+      window.addEventListener('pointerdown', (e) => {
+        if (e.target === canvas) diggingHeld = true;
+      });
+      window.addEventListener('mouseup', () => {
+        diggingHeld = false;
+      });
+      window.addEventListener('pointerup', () => {
+        diggingHeld = false;
+      });
+
+      // Cast ray for digging 2-block-high tunnel in front (up to 4 blocks ahead per swing while walking = 15-20 blocks line)
+      function performDigStep() {
+        const dirX = Math.cos(player.yaw);
+        const dirZ = Math.sin(player.yaw);
+        for (let dist = 0.6; dist <= 2.4; dist += 0.45) {
+          const bx = Math.floor(player.x + dirX * dist);
+          const bz = Math.floor(player.z + dirZ * dist);
+          for (const by of [2, 3]) {
+            const b = getBlock(bx, by, bz);
+            if (b === BLOCK_STONE || b === BLOCK_MOONSTONE) {
+              if (b === BLOCK_MOONSTONE) player.minedMoonstone++;
+              else player.minedStone++;
+              setBlock(bx, by, bz, BLOCK_AIR);
+              return;
+            }
+          }
+        }
+      }
+
+      function canOccupy(nx, nz) {
+        const r = 0.28;
+        for (const ox of [-r, r]) {
+          for (const oz of [-r, r]) {
+            const bx = Math.floor(nx + ox);
+            const bz = Math.floor(nz + oz);
+            if (getBlock(bx, 2, bz) !== BLOCK_AIR || getBlock(bx, 3, bz) !== BLOCK_AIR) {
+              return false;
+            }
+          }
+        }
+        return true;
+      }
+
+      // Procedural 16x16 block texture sampler
+      function sampleTexture(blockType, u, v, faceShade) {
+        const tx = (Math.floor(u * 16) & 15);
+        const ty = (Math.floor(v * 16) & 15);
+        const hash = ((tx * 374761393 + ty * 668265263) ^ (tx * ty * 1274126177)) >>> 0;
+        const n = (hash & 255) / 255;
+
+        if (blockType === BLOCK_MOONSTONE) {
+          // Glowing cyan/ice-blue Moonstone crystal clusters embedded in dark stone
+          const cx1 = Math.hypot(tx - 5, ty - 5);
+          const cx2 = Math.hypot(tx - 11, ty - 10);
+          const cx3 = Math.hypot(tx - 6, ty - 12);
+          if (cx1 < 3.1 || cx2 < 3.3 || cx3 < 2.4) {
+            const sparkle = cx1 < 1.3 || cx2 < 1.4 ? 1.18 : 0.95;
+            return [
+              Math.min(255, Math.round(58 * sparkle)),
+              Math.min(255, Math.round(218 * sparkle)),
+              Math.min(255, Math.round(255 * sparkle))
+            ];
+          }
+        }
+
+        const base = blockType === BLOCK_BEDROCK ? 28 : 68;
+        const grain = (n - 0.5) * 24;
+        const vShade = Math.max(0.2, faceShade);
+        const c = Math.max(10, Math.min(220, Math.round((base + grain) * vShade)));
+        return [c, c + 2, c + 6];
+      }
+
+      function renderScene() {
+        const fov = (75 * Math.PI) / 180;
+        const halfTan = Math.tan(fov / 2);
+        const aspect = INTERNAL_W / INTERNAL_H;
+
+        const cosYaw = Math.cos(player.yaw);
+        const sinYaw = Math.sin(player.yaw);
+        const cosPitch = Math.cos(player.pitch);
+        const sinPitch = Math.sin(player.pitch);
+
+        // Camera basis vectors
+        const fwdX = cosYaw * cosPitch;
+        const fwdY = sinPitch;
+        const fwdZ = sinYaw * cosPitch;
+
+        const rightX = -sinYaw;
+        const rightZ = cosYaw;
+
+        const upX = -cosYaw * sinPitch;
+        const upY = cosPitch;
+        const upZ = -sinYaw * sinPitch;
+
+        let pIdx = 0;
+        for (let py = 0; py < INTERNAL_H; py++) {
+          const screenY = (1 - (2 * (py + 0.5)) / INTERNAL_H) * (halfTan / aspect);
+
+          for (let px = 0; px < INTERNAL_W; px++) {
+            const screenX = ((2 * (px + 0.5)) / INTERNAL_W - 1) * halfTan;
+
+            let rdx = fwdX + rightX * screenX + upX * screenY;
+            let rdy = fwdY + upY * screenY;
+            let rdz = fwdZ + rightZ * screenX + upZ * screenY;
+            const invLen = 1 / Math.hypot(rdx, rdy, rdz);
+            rdx *= invLen;
+            rdy *= invLen;
+            rdz *= invLen;
+
+            // 3D Amanatides & Woo Voxel DDA
+            let mapX = Math.floor(player.x);
+            let mapY = Math.floor(player.y);
+            let mapZ = Math.floor(player.z);
+
+            const deltaDistX = Math.abs(rdx) < 1e-6 ? 1e6 : Math.abs(1 / rdx);
+            const deltaDistY = Math.abs(rdy) < 1e-6 ? 1e6 : Math.abs(1 / rdy);
+            const deltaDistZ = Math.abs(rdz) < 1e-6 ? 1e6 : Math.abs(1 / rdz);
+
+            let stepX, sideDistX;
+            if (rdx < 0) { stepX = -1; sideDistX = (player.x - mapX) * deltaDistX; }
+            else { stepX = 1; sideDistX = (mapX + 1.0 - player.x) * deltaDistX; }
+
+            let stepY, sideDistY;
+            if (rdy < 0) { stepY = -1; sideDistY = (player.y - mapY) * deltaDistY; }
+            else { stepY = 1; sideDistY = (mapY + 1.0 - player.y) * deltaDistY; }
+
+            let stepZ, sideDistZ;
+            if (rdz < 0) { stepZ = -1; sideDistZ = (player.z - mapZ) * deltaDistZ; }
+            else { stepZ = 1; sideDistZ = (mapZ + 1.0 - player.z) * deltaDistZ; }
+
+            let hit = 0;
+            let side = 0;
+            let dist = 0;
+            const maxDist = 24;
+
+            for (let i = 0; i < 36; i++) {
+              if (sideDistX < sideDistY) {
+                if (sideDistX < sideDistZ) {
+                  dist = sideDistX;
+                  sideDistX += deltaDistX;
+                  mapX += stepX;
+                  side = 0;
+                } else {
+                  dist = sideDistZ;
+                  sideDistZ += deltaDistZ;
+                  mapZ += stepZ;
+                  side = 2;
+                }
+              } else if (sideDistY < sideDistZ) {
+                dist = sideDistY;
+                sideDistY += deltaDistY;
+                mapY += stepY;
+                side = 1;
+              } else {
+                dist = sideDistZ;
+                sideDistZ += deltaDistZ;
+                mapZ += stepZ;
+                side = 2;
+              }
+              if (dist > maxDist) break;
+              hit = getBlock(mapX, mapY, mapZ);
+              if (hit !== BLOCK_AIR) break;
+            }
+
+            if (hit === BLOCK_AIR || dist > maxDist) {
+              pixels[pIdx] = 10;
+              pixels[pIdx + 1] = 13;
+              pixels[pIdx + 2] = 20;
+              pixels[pIdx + 3] = 255;
+            } else {
+              const hx = player.x + rdx * dist;
+              const hy = player.y + rdy * dist;
+              const hz = player.z + rdz * dist;
+
+              let u = 0, v = 0, normalShade = 1.0;
+              if (side === 0) {
+                u = hz - Math.floor(hz);
+                v = 1 - (hy - Math.floor(hy));
+                normalShade = 0.86;
+              } else if (side === 1) {
+                u = hx - Math.floor(hx);
+                v = hz - Math.floor(hz);
+                normalShade = rdy > 0 ? 0.62 : 0.95;
+              } else {
+                u = hx - Math.floor(hx);
+                v = 1 - (hy - Math.floor(hy));
+                normalShade = 0.76;
+              }
+
+              const torchAtten = Math.max(0.14, 1 - dist / 22);
+              const rgb = sampleTexture(hit, u, v, normalShade * torchAtten);
+              // Moonstone ore stays luminous even at tunnel end!
+              if (hit === BLOCK_MOONSTONE && rgb[2] > 180) {
+                const glow = Math.max(0.65, 1 - dist / 30);
+                pixels[pIdx] = Math.round(rgb[0] * glow);
+                pixels[pIdx + 1] = Math.round(rgb[1] * glow);
+                pixels[pIdx + 2] = Math.round(rgb[2] * glow);
+              } else {
+                pixels[pIdx] = rgb[0];
+                pixels[pIdx + 1] = rgb[1];
+                pixels[pIdx + 2] = rgb[2];
+              }
+              pixels[pIdx + 3] = 255;
+            }
+            pIdx += 4;
+          }
+        }
+
+        bctx.putImageData(imgData, 0, 0);
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(bufCanvas, 0, 0, canvas.width, canvas.height);
+
+        drawInCanvasHud();
+      }
+
+      function drawInCanvasHud() {
+        const w = canvas.width;
+        const h = canvas.height;
+
+        // Center Crosshair
+        ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(w / 2 - 9, h / 2);
+        ctx.lineTo(w / 2 + 9, h / 2);
+        ctx.moveTo(w / 2, h / 2 - 9);
+        ctx.lineTo(w / 2, h / 2 + 9);
+        ctx.stroke();
+
+        // Simulated Cave Monster when triggered via 'K' key (for testing Monster Defense!)
+        if (player.monsterTimer > 0) {
+          ctx.fillStyle = 'rgba(200, 20, 20, 0.22)';
+          ctx.fillRect(0, 0, w, h);
+          const mx = w * 0.54 + Math.sin(performance.now() * 0.01) * 28;
+          const my = h * 0.48;
+          ctx.fillStyle = '#dc2626';
+          ctx.fillRect(mx - 34, my - 46, 68, 92);
+          ctx.fillStyle = '#fef08a';
+          ctx.fillRect(mx - 20, my - 22, 12, 10);
+          ctx.fillRect(mx + 8, my - 22, 12, 10);
+        }
+
+        // Top-Right Coordinate HUD drawn inside the canvas (Feet register at -86; -85 when jumping)
+        const dispX = (player.x - 64.5).toFixed(1);
+        const dispZ = (player.z - 64.5).toFixed(1);
+        const feetY = Math.round(-86 + (player.y - 3.55));
+        const hudText = `XYZ: ${dispX} / ${feetY} / ${dispZ}  |  Moonstone (-85): ${player.minedMoonstone}  [K: Spawn Monster]`;
+        ctx.font = 'bold 14px ui-monospace, SFMono-Regular, monospace';
+        const tw = ctx.measureText(hudText).width + 24;
+        ctx.fillStyle = 'rgba(12, 18, 30, 0.78)';
+        ctx.fillRect(w - tw - 16, 14, tw, 30);
+        ctx.fillStyle = '#e2e8f0';
+        ctx.fillText(hudText, w - tw - 4, 34);
+
+        // Bottom Hotbar (tests ROI bottom exclusion)
+        const barW = 320;
+        const barH = 44;
+        const barX = (w - barW) / 2;
+        const barY = h - barH - 14;
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.86)';
+        ctx.fillRect(barX, barY, barW, barH);
+        ctx.strokeStyle = '#64748b';
+        ctx.strokeRect(barX, barY, barW, barH);
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(barX + 4, barY + 4, 36, 36);
+        ctx.fillStyle = '#38bdf8';
+        ctx.fillRect(barX + 14, barY + 12, 16, 6);
+
+        // Right-hand held special pickaxe (cyan-tipped, tests bottom-right held-tool mask!)
+        const swing = diggingHeld ? Math.sin(performance.now() * 0.025) * 18 : 0;
+        ctx.save();
+        ctx.translate(w * 0.83, h * 0.78 + swing);
+        ctx.rotate(-0.45 - swing * 0.01);
+        ctx.fillStyle = '#78350f';
+        ctx.fillRect(-8, -10, 16, 140);
+        ctx.fillStyle = '#38bdf8';
+        ctx.fillRect(-46, -24, 92, 20);
+        ctx.restore();
+      }
+
+      window.addEventListener('keydown', (e) => {
+        if (e.code === 'KeyK' && !e.altKey) {
+          player.monsterTimer = 4.0;
+        }
+      });
+
+      // Exact speed: 1000 / 320 = 3.125 blocks per second -> 320ms per block!
+      const WALK_SPEED = 1000 / 320;
+      let lastTime = performance.now();
+
+      function tick(now) {
+        const dt = Math.min(0.08, (now - lastTime) / 1000);
+        lastTime = now;
+
+        if (player.monsterTimer > 0) {
+          player.monsterTimer = Math.max(0, player.monsterTimer - dt);
+          if (diggingHeld && player.monsterTimer < 3.6) {
+            // Hitting monster defeats it!
+            player.monsterTimer = 0;
+          }
+        }
+
+        // Jump physics (Space)
+        if (keys.has('Space') && player.grounded) {
+          player.vy = 3.6;
+          player.grounded = false;
+        }
+        if (!player.grounded) {
+          player.y += player.vy * dt;
+          player.vy -= 11.5 * dt;
+          if (player.y >= 3.92) {
+            player.y = 3.92;
+            player.vy = 0;
+          }
+          if (player.y <= 3.55) {
+            player.y = 3.55;
+            player.vy = 0;
+            player.grounded = true;
+          }
+        }
+
+        if (diggingHeld) {
+          digCooldown -= dt;
+          if (digCooldown <= 0) {
+            performDigStep();
+            digCooldown = 0.06;
+          }
+        }
+
+        let moveFwd = 0;
+        let moveStrafe = 0;
+        if (keys.has('KeyW')) moveFwd += 1;
+        if (keys.has('KeyS')) moveFwd -= 1;
+        if (keys.has('KeyD')) moveStrafe += 1;
+        if (keys.has('KeyA')) moveStrafe -= 1;
+
+        if (moveFwd !== 0 || moveStrafe !== 0) {
+          const len = Math.hypot(moveFwd, moveStrafe);
+          moveFwd /= len;
+          moveStrafe /= len;
+
+          const cos = Math.cos(player.yaw);
+          const sin = Math.sin(player.yaw);
+          const vx = (cos * moveFwd - sin * moveStrafe) * WALK_SPEED * dt;
+          const vz = (sin * moveFwd + cos * moveStrafe) * WALK_SPEED * dt;
+
+          if (canOccupy(player.x + vx, player.z)) player.x += vx;
+          if (canOccupy(player.x, player.z + vz)) player.z += vz;
+        }
+
+        renderScene();
+        requestAnimationFrame(tick);
+      }
+
+      requestAnimationFrame(tick);
+    })();
+  </script>
+</body>
+</html>
