@@ -4,9 +4,11 @@ A Chrome Extension (Manifest V3) and 3D underground voxel test sandbox built for
 
 ## Features
 
-- **Automated Strip-Mining Grids (`15–20` squares per run, `3`-block lane spacing)**
-  - **Serpentine (Snake) Grid**: Digs 18-block straight tunnels spaced 3 blocks apart (leaving a 2-block stone wall so 100% of both sides at `-86` and `-85` are visually exposed) with zero backtracking.
-  - **Spine + Branches Grid**: Advances 3 blocks down a central trunk, branches 18 blocks Left and 18 blocks Right, and returns cleanly to the trunk.
+- **6-Block Drill & Strip-Mining Modes**
+  - **6-Sq Side-Drill Spine (Default)**: Advances 3 squares along a center spine, turns Left `-90°` to drill 6 squares straight into the wall & scan down the bore for `-85` Moonstone, turns `+180°` to drill 6 squares Right & scan, and re-aligns with the spine (covering a 13-square wide swath with zero side-tunnel walking).
+  - **Serpentine (Snake) & Walk-In Branch Grids**: Configurable 6-square (or custom length) snake lanes and walk-in branches spaced 3 squares apart.
+- **Dirt Spade Farming Mode (`Dirt Spade: Back/Forth + Up`)**
+  - Moves forward in straight-line segments using the spade, tilts the camera straight up (`-72°`) to dig out overhead dirt so gravity drops it onto the ground, levels back to `0°`, and sweeps backward along the trench to collect drops continuously (with an optional 1-square sideways shift per pass).
 - **Auto-Jump / Unstuck Movement (`Space` + Strafe Wiggle)**
   - Compares consecutive tunnel frame signatures while digging; if blocked on uneven `-86`/`-85` rock or ledges, automatically hops (`Space`), wiggles (`A`/`D`), and sweeps pitch to clear obstacles—or can jump periodically on every dig step.
 - **Monster & Damage Defense**

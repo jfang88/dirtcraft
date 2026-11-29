@@ -80,12 +80,35 @@ console.log('4. Testing Eyedropper color calibration (custom violet-blue ore)...
   assert.equal(detector.pixelMatchesProfile(70, 70, 70, { ...detector.DEFAULT_COLOR_PROFILE, ...cal }), false);
 }
 
-console.log('5. Testing Serpentine & Branch grid strip-mining planners...');
+console.log('5. Testing 6-Sq Side-Drill Spine, Dirt Spade, Serpentine & Branch planners...');
 {
+  // Default 6-block Side-Drill Spine: net yaw must be 0° and drills 6 blocks Left & Right
+  assert.equal(miner.DEFAULT_SETTINGS.pattern, 'spine_drill6');
+  assert.equal(miner.DEFAULT_SETTINGS.tunnelLength, 6);
+  const drill6 = miner.buildGridCycleSteps({ pattern: 'spine_drill6', tunnelLength: 6, laneSpacing: 3 }, 0);
+  const drillTurns = drill6.filter((s) => s.type === 'turn').reduce((sum, s) => sum + s.yawDeg, 0);
+  const sideDrills = drill6.filter((s) => s.type === 'stationary_drill');
+  assert.equal(drillTurns, 0, `6-block drill spine net yaw must be 0°, got ${drillTurns}`);
+  assert.equal(sideDrills.length, 2, 'Should drill both Left and Right walls');
+  assert.equal(sideDrills[0].blocks, 6);
+  assert.equal(sideDrills[1].blocks, 6);
+
+  // Dirt Spade mode: forward segments + overhead drops + backward sweep matching forward distance
+  const dirtSteps = miner.buildGridCycleSteps({ pattern: 'dirt_spade', tunnelLength: 6, dirtShiftLane: false }, 0);
+  const fwdTotal = dirtSteps.filter((s) => s.type === 'dirt_forward').reduce((sum, s) => sum + s.blocks, 0);
+  const bwdTotal = dirtSteps.filter((s) => s.type === 'dirt_backward').reduce((sum, s) => sum + s.blocks, 0);
+  const overheadCount = dirtSteps.filter((s) => s.type === 'dirt_overhead').length;
+  assert.equal(fwdTotal, 6, 'Dirt forward segments should sum to 6 squares');
+  assert.equal(bwdTotal, 6, 'Dirt backward return should equal forward distance');
+  assert.ok(overheadCount >= 2, 'Dirt mode should include overhead gravity dig steps');
+
+  const dirtShifted = miner.buildGridCycleSteps({ pattern: 'dirt_spade', tunnelLength: 6, dirtShiftLane: true }, 0);
+  assert.ok(dirtShifted.some((s) => s.type === 'dirt_strafe'), 'dirtShiftLane should append a sideways strafe step');
+
   // Serpentine alternates Right (+90,+90) and Left (-90,-90)
-  const c0 = miner.buildGridCycleSteps({ pattern: 'serpentine', tunnelLength: 18, laneSpacing: 3 }, 0);
-  const c1 = miner.buildGridCycleSteps({ pattern: 'serpentine', tunnelLength: 18, laneSpacing: 3 }, 1);
-  assert.equal(c0[0].blocks, 18);
+  const c0 = miner.buildGridCycleSteps({ pattern: 'serpentine', tunnelLength: 6, laneSpacing: 3 }, 0);
+  const c1 = miner.buildGridCycleSteps({ pattern: 'serpentine', tunnelLength: 6, laneSpacing: 3 }, 1);
+  assert.equal(c0[0].blocks, 6);
   assert.equal(c0[1].yawDeg, 90);
   assert.equal(c0[2].blocks, 3);
   assert.equal(c0[3].yawDeg, 90);
@@ -93,7 +116,7 @@ console.log('5. Testing Serpentine & Branch grid strip-mining planners...');
   assert.equal(c1[3].yawDeg, -90);
 
   // Spine + Branch net yaw over a full cycle must equal 0° so spine never drifts!
-  const branchSteps = miner.buildGridCycleSteps({ pattern: 'branch', tunnelLength: 16, laneSpacing: 3 }, 0);
+  const branchSteps = miner.buildGridCycleSteps({ pattern: 'branch', tunnelLength: 6, laneSpacing: 3 }, 0);
   const netYaw = branchSteps
     .filter((s) => s.type === 'turn')
     .reduce((sum, s) => sum + s.yawDeg, 0);

@@ -106,31 +106,45 @@
         <!-- TAB 1: Grid & Safety Settings -->
         <div class="dc-tab-pane active" id="dc-pane-grid">
           <div class="dc-field-row">
-            <label>Grid Pattern</label>
+            <label>Task / Pattern</label>
             <select class="dc-select" id="dc-opt-pattern">
+              <option value="spine_drill6">6-Sq Side-Drill Spine</option>
+              <option value="dirt_spade">Dirt Spade (Back/Forth + Up)</option>
               <option value="serpentine">Serpentine (Snake)</option>
-              <option value="branch">Spine + Branches</option>
+              <option value="branch">Walk-In Spine + Branches</option>
             </select>
           </div>
           <div class="dc-field-row">
-            <label>Tunnel Length (sq)</label>
-            <input type="number" class="dc-input dc-input-num" id="dc-opt-length" min="4" max="50" step="1" />
+            <label id="dc-lbl-length">Drill / Line Len (sq)</label>
+            <input type="number" class="dc-input dc-input-num" id="dc-opt-length" min="1" max="50" step="1" />
           </div>
-          <div class="dc-field-row">
+          <div class="dc-field-row dc-row-drill6" id="dc-row-drill-ms">
+            <label>6-Sq Drill Hold (ms)</label>
+            <input type="number" class="dc-input dc-input-num" id="dc-opt-drill-ms" min="200" max="5000" step="50" />
+          </div>
+          <div class="dc-field-row dc-row-ore" id="dc-row-spacing">
             <label>Lane Spacing (sq)</label>
             <input type="number" class="dc-input dc-input-num" id="dc-opt-spacing" min="2" max="8" step="1" />
           </div>
-          <div class="dc-field-row">
+          <div class="dc-field-row dc-row-ore" id="dc-row-scan-every">
             <label>Scan Every (sq)</label>
             <input type="number" class="dc-input dc-input-num" id="dc-opt-scan-every" min="1" max="10" step="1" />
           </div>
-          <div class="dc-field-row">
+          <div class="dc-field-row dc-row-ore" id="dc-row-on-ore">
             <label>When Ore Found</label>
             <select class="dc-select" id="dc-opt-on-ore">
               <option value="alert_and_aim">Alert &amp; Aim Crosshair</option>
               <option value="auto_mine">Auto-Mine &amp; Resume</option>
               <option value="alert_only">Alert &amp; Pause Only</option>
             </select>
+          </div>
+          <div class="dc-field-row dc-row-dirt" id="dc-row-overhead-ms" style="display:none;">
+            <label>Overhead Dig (ms)</label>
+            <input type="number" class="dc-input dc-input-num" id="dc-opt-overhead-ms" min="300" max="6000" step="100" />
+          </div>
+          <div class="dc-field-row dc-row-dirt" id="dc-row-dirt-shift" style="display:none;">
+            <label>Shift 1-Sq Sideways</label>
+            <input type="checkbox" id="dc-opt-dirt-shift" />
           </div>
           <div class="dc-field-row">
             <label>Jump / Unstuck</label>
@@ -203,7 +217,7 @@
             <label>Provider</label>
             <select class="dc-select" id="dc-opt-llm-provider">
               <option value="gemini">Google Gemini</option>
-              <option value="openai">OpenAI / Ollama</option>
+              <option value="openai">OpenAI / Ollama / Lemonade</option>
             </select>
           </div>
           <div class="dc-field-row">
@@ -211,12 +225,12 @@
             <input type="text" class="dc-input" id="dc-opt-llm-model" placeholder="gemini-2.5-flash" />
           </div>
           <div style="margin-bottom:6px;">
-            <label style="color:#cbd5e1;font-size:11px;">API Key (stored locally)</label>
+            <label style="color:#cbd5e1;font-size:11px;">API Key (optional for local Ollama)</label>
             <input type="password" class="dc-input dc-input-wide" id="dc-opt-llm-key" placeholder="Paste Gemini or OpenAI API key..." />
           </div>
           <div id="dc-base-url-wrap" style="margin-bottom:6px;display:none;">
-            <label style="color:#cbd5e1;font-size:11px;">Base URL (OpenAI / local Ollama)</label>
-            <input type="text" class="dc-input dc-input-wide" id="dc-opt-llm-url" placeholder="https://api.openai.com/v1" />
+            <label style="color:#cbd5e1;font-size:11px;">Base URL (OpenAI / Ollama / Lemonade)</label>
+            <input type="text" class="dc-input dc-input-wide" id="dc-opt-llm-url" placeholder="http://localhost:11434/v1" />
           </div>
           <button class="dc-btn" id="dc-btn-llm-test" style="width:100%;">✨ Run Vision LLM Check Now</button>
         </div>
@@ -254,11 +268,28 @@
     targetCanvas.height = window.innerHeight;
   }
 
+  function updatePatternVisibility(pattern) {
+    if (!hudPanel) return;
+    const isDirt = pattern === 'dirt_spade';
+    const isDrill6 = pattern === 'spine_drill6';
+    hudPanel.querySelector('#dc-row-drill-ms').style.display = isDrill6 ? 'flex' : 'none';
+    hudPanel.querySelectorAll('.dc-row-ore').forEach((el) => {
+      el.style.display = isDirt ? 'none' : 'flex';
+    });
+    hudPanel.querySelectorAll('.dc-row-dirt').forEach((el) => {
+      el.style.display = isDirt ? 'flex' : 'none';
+    });
+    hudPanel.querySelector('#dc-lbl-length').textContent = isDirt ? 'Trench Length (sq)' : 'Drill / Tunnel (sq)';
+  }
+
   function syncInputsFromSettings() {
     if (!hudPanel) return;
     const s = controller.settings;
     hudPanel.querySelector('#dc-opt-pattern').value = s.pattern;
     hudPanel.querySelector('#dc-opt-length').value = s.tunnelLength;
+    hudPanel.querySelector('#dc-opt-drill-ms').value = s.stationaryDrillMs ?? 900;
+    hudPanel.querySelector('#dc-opt-overhead-ms').value = s.overheadDigMs ?? 1100;
+    hudPanel.querySelector('#dc-opt-dirt-shift').checked = Boolean(s.dirtShiftLane);
     hudPanel.querySelector('#dc-opt-spacing').value = s.laneSpacing;
     hudPanel.querySelector('#dc-opt-scan-every').value = s.scanEveryBlocks;
     hudPanel.querySelector('#dc-opt-on-ore').value = s.onOreAction;
@@ -275,6 +306,7 @@
     hudPanel.querySelector('#dc-opt-llm-key').value = s.llmApiKey || '';
     hudPanel.querySelector('#dc-opt-llm-url').value = s.llmBaseUrl || 'https://api.openai.com/v1';
     hudPanel.querySelector('#dc-base-url-wrap').style.display = s.llmProvider === 'openai' ? 'block' : 'none';
+    updatePatternVisibility(s.pattern);
 
     const p = s.colorProfile;
     hudPanel.querySelector('#dc-hue-label').textContent = `${p.hueMin}°–${p.hueMax}°`;
@@ -401,6 +433,9 @@
       el.addEventListener('change', () => {
         const val = el.type === 'checkbox' ? el.checked : parser(el.value);
         controller.updateSettings({ [key]: val });
+        if (key === 'pattern') {
+          updatePatternVisibility(val);
+        }
         if (key === 'llmProvider') {
           hudPanel.querySelector('#dc-base-url-wrap').style.display = val === 'openai' ? 'block' : 'none';
           if (val === 'gemini' && controller.settings.llmModel === 'gpt-4o-mini') {
@@ -417,6 +452,9 @@
 
     bindSetting('#dc-opt-pattern', 'pattern');
     bindSetting('#dc-opt-length', 'tunnelLength', Number);
+    bindSetting('#dc-opt-drill-ms', 'stationaryDrillMs', Number);
+    bindSetting('#dc-opt-overhead-ms', 'overheadDigMs', Number);
+    bindSetting('#dc-opt-dirt-shift', 'dirtShiftLane');
     bindSetting('#dc-opt-spacing', 'laneSpacing', Number);
     bindSetting('#dc-opt-scan-every', 'scanEveryBlocks', Number);
     bindSetting('#dc-opt-on-ore', 'onOreAction');

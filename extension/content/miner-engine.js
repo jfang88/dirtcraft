@@ -11,11 +11,14 @@
   'use strict';
 
   const DEFAULT_SETTINGS = {
-    pattern: 'serpentine',         // 'serpentine' | 'branch'
-    tunnelLength: 18,              // 15-20 squares per straight-line dig
+    pattern: 'spine_drill6',       // 'spine_drill6' | 'serpentine' | 'branch' | 'dirt_spade'
+    tunnelLength: 6,               // 6-block drill range ahead (or trench length in dirt_spade mode)
     laneSpacing: 3,                // 3 blocks between tunnel centers = 2-block wall (100% ore exposure)
     scanEveryBlocks: 3,            // Visual scan interval while digging tunnel
     msPerBlock: 320,               // Calibration: milliseconds of hold-click + W to advance 1 block
+    stationaryDrillMs: 900,        // Milliseconds to hold drill while standing still to bore 6 blocks ahead
+    overheadDigMs: 1100,           // Milliseconds to hold spade pointing up (-72°) so overhead dirt falls
+    dirtShiftLane: false,          // Optional: shift 1 block sideways after each back-and-forth dirt cycle
     pixelsPer90Deg: 450,           // Calibration: mouse movementX pixels for an exact 90° yaw turn
     digButton: 'left',             // 'left' | 'right'
     twoBlockPitchSweep: false,     // Oscillate pitch up/down while digging to break -86 & -85 blocks
@@ -43,33 +46,66 @@
   };
 
   /**
-   * Pure grid planner: generates the list of atomic actions for cycle `cycleIndex`.
+   * Pure grid/path planner: generates the list of atomic actions for cycle `cycleIndex`.
    */
   function buildGridCycleSteps(settings, cycleIndex) {
-    const len = Math.max(1, Number(settings.tunnelLength) || 18);
+    const len = Math.max(1, Number(settings.tunnelLength) || 6);
     const spacing = Math.max(2, Number(settings.laneSpacing) || 3);
-    const pattern = settings.pattern || 'serpentine';
+    const pattern = settings.pattern || 'spine_drill6';
 
+    // 1. 6-Block Drill Spine: walk 3 blocks along spine, drill 6 blocks Left & scan, drill 6 blocks Right & scan
+    if (pattern === 'spine_drill6') {
+      return [
+        { type: 'dig_forward', blocks: spacing, label: `Spine +${spacing} sq` },
+        { type: 'turn', yawDeg: -90, label: 'Face Left Wall (-90°)' },
+        { type: 'stationary_drill', blocks: len, label: `Drill ${len} sq Left & Scan` },
+        { type: 'turn', yawDeg: 180, label: 'Face Right Wall (+180°)' },
+        { type: 'stationary_drill', blocks: len, label: `Drill ${len} sq Right & Scan` },
+        { type: 'turn', yawDeg: -90, label: 'Re-align Spine (-90°)' }
+      ];
+    }
+
+    // 2. Dirt Spade Mode: straight-line back & forth with spade + point up to let overhead dirt fall & land
+    if (pattern === 'dirt_spade') {
+      const steps = [];
+      const chunk = Math.max(2, Math.min(3, len));
+      let rem = len;
+      while (rem > 0) {
+        const seg = Math.min(chunk, rem);
+        steps.push({ type: 'dirt_forward', blocks: seg, label: `Spade Forward (+${seg} sq)` });
+        steps.push({ type: 'dirt_overhead', label: 'Point Up & Drop Overhead Dirt' });
+        rem -= seg;
+      }
+      steps.push({ type: 'dirt_backward', blocks: len, label: `Spade Back & Sweep Drops (${len} sq)` });
+      steps.push({ type: 'dirt_overhead', label: 'Point Up & Drop Overhead Dirt' });
+      if (settings.dirtShiftLane) {
+        const strafeDir = Math.floor(cycleIndex / 4) % 2 === 0 ? 'right' : 'left';
+        steps.push({ type: 'dirt_strafe', direction: strafeDir, blocks: 1, label: `Shift 1 sq ${strafeDir}` });
+      }
+      return steps;
+    }
+
+    // 3. Walk-in Spine + Branches
     if (pattern === 'branch') {
       return [
-        { type: 'dig_forward', blocks: spacing, label: `Spine +${spacing} blk` },
+        { type: 'dig_forward', blocks: spacing, label: `Spine +${spacing} sq` },
         { type: 'turn', yawDeg: -90, label: 'Turn Left 90° into branch' },
-        { type: 'dig_forward', blocks: len, label: `Left Branch (${len} blk)` },
-        { type: 'walk_backward', blocks: len, label: `Return to Spine (${len} blk)` },
+        { type: 'dig_forward', blocks: len, label: `Left Branch (${len} sq)` },
+        { type: 'walk_backward', blocks: len, label: `Return to Spine (${len} sq)` },
         { type: 'turn', yawDeg: 180, label: 'Turn 180° to Right branch' },
-        { type: 'dig_forward', blocks: len, label: `Right Branch (${len} blk)` },
-        { type: 'walk_backward', blocks: len, label: `Return to Spine (${len} blk)` },
+        { type: 'dig_forward', blocks: len, label: `Right Branch (${len} sq)` },
+        { type: 'walk_backward', blocks: len, label: `Return to Spine (${len} sq)` },
         { type: 'turn', yawDeg: -90, label: 'Re-align with Spine' }
       ];
     }
 
-    // Default: Serpentine / Snake Grid (zero backtracking)
+    // 4. Serpentine / Snake Grid (zero backtracking)
     const turnDir = cycleIndex % 2 === 0 ? 90 : -90;
     const dirName = turnDir > 0 ? 'Right' : 'Left';
     return [
-      { type: 'dig_forward', blocks: len, label: `Dig Tunnel #${cycleIndex + 1} (${len} blk)` },
+      { type: 'dig_forward', blocks: len, label: `Dig Lane #${cycleIndex + 1} (${len} sq)` },
       { type: 'turn', yawDeg: turnDir, label: `Turn ${dirName} 90°` },
-      { type: 'dig_forward', blocks: spacing, label: `Shift Lane (${spacing} blk)` },
+      { type: 'dig_forward', blocks: spacing, label: `Shift Lane (${spacing} sq)` },
       { type: 'turn', yawDeg: turnDir, label: `Turn ${dirName} 90°` }
     ];
   }
@@ -399,6 +435,25 @@
       return res.dataUrl;
     }
 
+    async compressForLlm(dataUrl, maxWidth = 640) {
+      if (typeof Image === 'undefined' || typeof document === 'undefined') return dataUrl;
+      const img = new Image();
+      await new Promise((resolve, reject) => {
+        img.onload = resolve;
+        img.onerror = () => reject(new Error('Failed to decode screenshot for LLM resize'));
+        img.src = dataUrl;
+      });
+      const scale = img.width > maxWidth ? maxWidth / img.width : 1;
+      const w = Math.max(1, Math.round(img.width * scale));
+      const h = Math.max(1, Math.round(img.height * scale));
+      const c = document.createElement('canvas');
+      c.width = w;
+      c.height = h;
+      const ctx = c.getContext('2d');
+      ctx.drawImage(img, 0, 0, w, h);
+      return c.toDataURL('image/jpeg', 0.8);
+    }
+
     async scanNow(options = {}) {
       const mode = options.forceLlm ? 'llm' : this.settings.detectionMode;
       const dataUrl = await this.captureFrame();
@@ -433,10 +488,11 @@
         return outcome;
       }
 
-      // LLM or Hybrid confirmation
+      // Downscale Retina PNG to ~640x360 JPEG (~45 KB) for fast local M1 / Ryzen AI / Cloud LLM inference
+      const llmImage = await this.compressForLlm(dataUrl, 640);
       const llmRes = await this.sendBg({
         type: 'VISION_LLM_ANALYZE',
-        dataUrl,
+        dataUrl: llmImage,
         settings: {
           llmProvider: this.settings.llmProvider,
           llmModel: this.settings.llmModel,
@@ -600,10 +656,10 @@
         return 'stop';
       }
 
-      // 'auto_mine': Aim at -85 vein, dig 3 blocks in (with jump if vein is high), back out, restore grid pose
+      // 'auto_mine': Aim at -85 vein, dig in up to drill range, back out to grid line, restore camera orientation
       this.emitStatus('mining_ore', `Auto-mining Moonstone vein (${primary.direction})...`);
       await this.turnCamera(primary.yawDeg, primary.pitchDeg, token);
-      const reachBlocks = 3;
+      const reachBlocks = Math.min(6, Math.max(3, Number(this.settings.tunnelLength) || 6));
       await this.setMouseDig(true);
       await this.setKey('KeyW', true);
       if (primary.pitchDeg < -8) {
@@ -617,6 +673,43 @@
       await this.sleep(reachBlocks * this.settings.msPerBlock, token);
       await this.setKey('KeyS', false);
       await this.turnCamera(-primary.yawDeg, -primary.pitchDeg, token);
+
+      return 'continue';
+    }
+
+    /**
+     * Drills `blocks` (e.g. 6 blocks) straight ahead into the side wall while standing safely in the spine,
+     * then scans down the freshly bored 6-block hole for Moonstone Ore at -85.
+     */
+    async executeStationaryDrill(blocks, label, token) {
+      this.stats.currentStepLabel = label;
+      this.emitStatus('mining', label);
+
+      const drillMs = Math.max(250, Number(this.settings.stationaryDrillMs) || 900);
+      await this.setMouseDig(true);
+      if (this.settings.twoBlockPitchSweep) {
+        const half = Math.round(drillMs / 2);
+        await this.turnCamera(0, 14, token);
+        await this.sleep(half, token);
+        await this.turnCamera(0, -14, token);
+        await this.sleep(half, token);
+      } else {
+        await this.sleep(drillMs, token);
+      }
+      await this.setMouseDig(false);
+      this.stats.blocksMined += blocks;
+
+      const scan = await this.scanNow({ endOfTunnel: true });
+
+      if (scan.threat?.detected) {
+        const threatDecision = await this.handleMonsterDetected(scan.threat, token);
+        if (threatDecision === 'stop') return 'stop';
+      }
+
+      if (scan.found && scan.primary) {
+        const decision = await this.handleOreDetected(scan, token);
+        if (decision === 'stop') return 'stop';
+      }
 
       return 'continue';
     }
@@ -694,6 +787,86 @@
       return 'continue';
     }
 
+    /**
+     * Dirt Spade Forward: walks straight ahead digging dirt with the spade while checking for monsters & stuck ledges.
+     */
+    async executeDirtForward(blocks, label, token) {
+      this.stats.currentStepLabel = label;
+      this.emitStatus('mining', label);
+
+      await this.setMouseDig(true);
+      await this.setKey('KeyW', true);
+      if (this.settings.autoJumpMode === 'periodic') {
+        await this.tapJump(token);
+      }
+      await this.sleep(blocks * this.settings.msPerBlock, token);
+      await this.setKey('KeyW', false);
+      await this.setMouseDig(false);
+      this.stats.blocksMined += blocks;
+
+      const scan = await this.scanNow({ endOfTunnel: false });
+      if (scan.threat?.detected) {
+        const threatDecision = await this.handleMonsterDetected(scan.threat, token);
+        if (threatDecision === 'stop') return 'stop';
+      }
+      return 'continue';
+    }
+
+    /**
+     * Dirt Spade Overhead Gravity Drop: points camera up (-72°), digs overhead dirt column,
+     * pauses briefly so falling dirt lands on the ground for pickup, then levels camera back to 0°.
+     */
+    async executeDirtOverhead(label, token) {
+      this.stats.currentStepLabel = label;
+      this.emitStatus('mining', label);
+
+      const upPitch = -72;
+      const digUpMs = Math.max(300, Number(this.settings.overheadDigMs) || 1100);
+      await this.turnCamera(0, upPitch, token);
+      await this.setMouseDig(true);
+      await this.sleep(digUpMs, token);
+      await this.setMouseDig(false);
+
+      // Let gravity-dropped dirt blocks land on the ground around the player
+      await this.sleep(380, token);
+      await this.turnCamera(0, -upPitch, token);
+      this.stats.blocksMined += 2;
+      return 'continue';
+    }
+
+    /**
+     * Dirt Spade Backward Sweep: walks backward along the trench with spade active to dig & collect fallen dirt.
+     */
+    async executeDirtBackward(blocks, label, token) {
+      this.stats.currentStepLabel = label;
+      this.emitStatus('moving', label);
+
+      await this.setMouseDig(true);
+      await this.setKey('KeyS', true);
+      await this.sleep(blocks * this.settings.msPerBlock, token);
+      await this.setKey('KeyS', false);
+      await this.setMouseDig(false);
+
+      const scan = await this.scanNow({ endOfTunnel: false });
+      if (scan.threat?.detected) {
+        const threatDecision = await this.handleMonsterDetected(scan.threat, token);
+        if (threatDecision === 'stop') return 'stop';
+      }
+      return 'continue';
+    }
+
+    async executeDirtStrafe(direction, blocks, label, token) {
+      this.stats.currentStepLabel = label;
+      this.emitStatus('moving', label);
+      const key = direction === 'left' ? 'KeyA' : 'KeyD';
+      await this.setMouseDig(true);
+      await this.setKey(key, true);
+      await this.sleep(blocks * this.settings.msPerBlock, token);
+      await this.setKey(key, false);
+      await this.setMouseDig(false);
+      return 'continue';
+    }
+
     async executeWalkBackward(blocks, label, token) {
       this.stats.currentStepLabel = label;
       this.emitStatus('moving', label);
@@ -744,9 +917,13 @@
 
         await this.ensurePointerLockReady(token);
 
-        // Initial scan before moving in case Moonstone is already right in front of the player
+        // Initial scan before moving (check monsters in all modes; check Moonstone in ore modes)
         const initialScan = await this.scanNow({ endOfTunnel: false });
-        if (initialScan.found && initialScan.primary) {
+        if (initialScan.threat?.detected) {
+          const threatDecision = await this.handleMonsterDetected(initialScan.threat, token);
+          if (threatDecision === 'stop') return;
+        }
+        if (this.settings.pattern !== 'dirt_spade' && initialScan.found && initialScan.primary) {
           const decision = await this.handleOreDetected(initialScan, token);
           if (decision === 'stop') return;
         }
@@ -758,6 +935,21 @@
 
             if (step.type === 'dig_forward') {
               const res = await this.executeDigForward(step.blocks, step.label, token);
+              if (res === 'stop') return;
+            } else if (step.type === 'stationary_drill') {
+              const res = await this.executeStationaryDrill(step.blocks, step.label, token);
+              if (res === 'stop') return;
+            } else if (step.type === 'dirt_forward') {
+              const res = await this.executeDirtForward(step.blocks, step.label, token);
+              if (res === 'stop') return;
+            } else if (step.type === 'dirt_overhead') {
+              const res = await this.executeDirtOverhead(step.label, token);
+              if (res === 'stop') return;
+            } else if (step.type === 'dirt_backward') {
+              const res = await this.executeDirtBackward(step.blocks, step.label, token);
+              if (res === 'stop') return;
+            } else if (step.type === 'dirt_strafe') {
+              const res = await this.executeDirtStrafe(step.direction, step.blocks, step.label, token);
               if (res === 'stop') return;
             } else if (step.type === 'walk_backward') {
               await this.executeWalkBackward(step.blocks, step.label, token);
@@ -771,7 +963,7 @@
 
           if (this.running && token === this.abortToken) {
             this.stats.cyclesCompleted += 1;
-            this.emitStatus('mining', `Completed grid cycle #${this.stats.cyclesCompleted}`);
+            this.emitStatus('mining', `Completed cycle #${this.stats.cyclesCompleted}`);
           }
         }
       } catch (err) {

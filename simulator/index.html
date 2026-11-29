@@ -189,11 +189,21 @@
         diggingHeld = false;
       });
 
-      // Cast ray for digging 2-block-high tunnel in front (up to 4 blocks ahead per swing while walking = 15-20 blocks line)
+      // Cast ray for 6-block drill reach ahead (plus overhead block digging when looking up)
       function performDigStep() {
+        if (player.pitch > 0.65) {
+          // Pointing up (Dirt Spade overhead drop simulation)
+          const bx = Math.floor(player.x);
+          const bz = Math.floor(player.z);
+          if (getBlock(bx, 4, bz) !== BLOCK_AIR) {
+            player.minedStone++;
+            setBlock(bx, 4, bz, BLOCK_AIR);
+          }
+          return;
+        }
         const dirX = Math.cos(player.yaw);
         const dirZ = Math.sin(player.yaw);
-        for (let dist = 0.6; dist <= 2.4; dist += 0.45) {
+        for (let dist = 0.6; dist <= 6.2; dist += 0.45) {
           const bx = Math.floor(player.x + dirX * dist);
           const bz = Math.floor(player.z + dirZ * dist);
           for (const by of [2, 3]) {
